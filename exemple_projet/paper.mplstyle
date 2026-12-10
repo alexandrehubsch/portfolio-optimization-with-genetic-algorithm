@@ -1,0 +1,60 @@
+# Publication-grade quantitative finance figure style (LaTeX + Computer Modern)
+# Usage: plt.style.use("paper.mplstyle")
+
+# Typography & LaTeX rendering
+text.usetex: True
+font.family: serif
+font.serif: Computer Modern Roman
+font.size: 10
+axes.titlesize: 11
+axes.labelsize: 11
+legend.fontsize: 9
+xtick.labelsize: 9
+ytick.labelsize: 9
+
+# Figure geometry & export quality
+figure.figsize: 6.4, 3.8
+figure.dpi: 150
+savefig.dpi: 300
+savefig.bbox: tight
+savefig.pad_inches: 0.05
+# Opaque white background so figures stay readable in GitHub dark mode
+figure.facecolor: white
+savefig.facecolor: white
+axes.facecolor: white
+
+# Soft ink for text instead of pure black
+text.color: 222222
+axes.labelcolor: 222222
+axes.titlecolor: 222222
+
+# Axes, spines & ticks
+axes.spines.top: False
+axes.spines.right: False
+axes.linewidth: 0.8
+axes.edgecolor: 0.25
+xtick.direction: out
+ytick.direction: out
+xtick.major.width: 0.8
+ytick.major.width: 0.8
+xtick.color: 0.25
+ytick.color: 0.25
+
+# Subtle grid
+axes.grid: True
+axes.axisbelow: True
+grid.color: b0b0b0
+grid.alpha: 0.35
+grid.linestyle: --
+grid.linewidth: 0.5
+
+# Sober cycle matching plots.py roles (navy model, steel-blue data, slate benchmark)
+axes.prop_cycle: cycler('color', ['1f3a5f', '7aa6d2', '8a919c', '6f9cc8', '3d6b99', 'a8c4e0'])
+
+# Lines & legend
+lines.linewidth: 1.5
+lines.markersize: 4.5
+legend.frameon: True
+legend.framealpha: 0.9
+legend.edgecolor: 0.85
+legend.fancybox: False

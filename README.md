@@ -1,391 +1,110 @@
-# Portfolio Optimization with Genetic Algorithm — PE 27
+# Dynamic Multi-Moment Portfolio Optimization Using a Numba-Accelerated Genetic Algorithm
 
-[![Python](https://img.shields.io/badge/Python-3.9%2B-blue.svg?logo=python&logoColor=white)](https://www.python.org/)
-[![NumPy](https://img.shields.io/badge/NumPy-Scientific_Computing-013243.svg?logo=numpy)](https://numpy.org/)
-[![Numba](https://img.shields.io/badge/Numba-JIT_Acceleration-00A3E0.svg?logo=numba)](https://numba.pydata.org/)
-[![SciPy](https://img.shields.io/badge/SciPy-Optimization-8CAAE6.svg?logo=scipy)](https://scipy.org/)
-[![Pandas](https://img.shields.io/badge/Pandas-Financial_Data-150458.svg?logo=pandas)](https://pandas.pydata.org/)
-[![scikit-learn](https://img.shields.io/badge/scikit--learn-Ledoit--Wolf_Covariance-F7931E.svg?logo=scikit-learn)](https://scikit-learn.org/)
-[![Matplotlib](https://img.shields.io/badge/Matplotlib-Visualization-11557c.svg)](https://matplotlib.org/)
+I implemented a continuous, Numba-accelerated genetic algorithm (GA) for dynamic portfolio allocation under position limits and explicit transaction cost penalties. Unlike classical Markowitz mean-variance optimization, the objective function jointly incorporates expected return, Ledoit-Wolf shrinkage variance, empirical skewness, excess kurtosis, and $L_1$ rebalancing turnover. Rather than relying on single-period or cherry-picked runs, the optimizer is evaluated through an out-of-sample walk-forward backtest across 159 multi-asset scenarios (2007–2023) spanning major crisis regimes, benchmarked head-to-head against projected Newton-Raphson Minimum Variance, SLSQP Maximum Sharpe Ratio, and the CAC 40 index across ten risk-return metrics, full quantile distributions, pairwise win rates, and three hyperparameter configurations.
 
-[English](#english) • [Français](#français) • [Rapport PDF](Rapport%20final%20du%20projet.pdf)
+## Methods
 
----
+At each monthly rebalancing date ($\Delta t = 21$ trading days), the optimizer searches for a portfolio weight vector $\mathbf{w} = (w_1, \dots, w_n)^\top$ maximizing a multi-moment, turnover-penalized fitness function:
 
-## English
+$$\mathcal{F}(\mathbf{w}) = \mathbf{w}^\top \boldsymbol{\mu} - \lambda_{\text{var}}\,\mathbf{w}^\top \boldsymbol{\Sigma}_{\text{LW}}\,\mathbf{w} + \lambda_{\text{skew}}\,\mathcal{S}_p(\mathbf{w}) - \lambda_{\text{kurt}}\,\mathcal{K}_p(\mathbf{w}) - \lambda_{\text{turn}}\,\|\mathbf{w} - \mathbf{w}_{\text{prev}}\|_1,$$
 
-### Project Overview
+where $\mathcal{S}_p(\mathbf{w})$ and $\mathcal{K}_p(\mathbf{w})$ denote the empirical skewness and excess kurtosis of portfolio log-returns over the trailing 252-day lookback window, $\boldsymbol{\Sigma}_{\text{LW}}$ is the annualized Ledoit-Wolf shrinkage covariance matrix estimated on a shorter window ($T_{\text{short}} \in \{21, 50\}$ days), and $\boldsymbol{\mu}$ is estimated via a dual exponential moving average momentum filter $\mu_i = \text{EMA}_{40}(P_i)/\text{EMA}_{200}(P_i) - 1$. The annualized turnover penalty is calibrated directly to proportional transaction costs $c = 0.2\%$ via $\lambda_{\text{turn}} = c \cdot (252 / \Delta t) = 0.024$.
 
-This project implements a **Genetic Algorithm (GA)** accelerated with Numba for dynamic financial portfolio optimization and asset allocation. 
+Feasibility is enforced exactly at every generation through a custom repair operator:
+- Long-Only mode: $\sum_{i=1}^n w_i = 1$ with $w_i \in [0, w_{\max}]$ ($w_{\max} = 0.25$), projected via iterative proportional redistribution on remaining box capacity.
+- Long/Short mode: gross exposure $\sum_{i=1}^n |w_i| = 1$ with $w_i \in [-0.15, 0.25]$, projected via iterative gross-exposure scaling and clipping.
 
-Traditional Markowitz mean-variance optimization assumes normally distributed asset returns and static covariance matrices. In contrast, this engine integrates **higher-order statistical moments (skewness, kurtosis)**, dynamic transaction costs (**turnover penalties**), robust shrinkage covariance estimation (**Ledoit-Wolf**), and EMA trend estimators.
+Because higher-order moments and $L_1$ turnover render $\mathcal{F}(\mathbf{w})$ non-convex and non-smooth, optimization is carried out with a continuous genetic algorithm compiled with Numba (`@njit`), combining 5% elitism, tournament selection ($k = 3$), BLX-$\alpha$ crossover ($\alpha = 0.5$), and zero-sum pairwise bump mutation ($\delta \sim \mathcal{U}(0.01, 0.05)$).
 
-The algorithm is backtested across over **160+ market scenarios** (GFC 2008, Eurozone crisis, COVID-19 shock, 2022 rate hikes, crypto cycles, multi-asset classes) and benchmarked against classical quantitative strategies (**Minimum Variance via Newton-Raphson** and **Maximum Sharpe Ratio via SLSQP**) as well as market indices (**CAC 40**).
+**Figure 1.** Continuous genetic algorithm architecture and walk-forward rebalancing loop (Configuration 2).
 
 <p align="center">
-  <img src="backtest_results/test_complet_2/Global20_2015_2023.png" alt="Global 20 Backtest Comparison and Asset Allocations" width="80%"/>
-  <br>
-  <em>Dynamic multi-asset backtest and weight allocations: Genetic Algorithm vs. Min-Variance vs. Max-Sharpe vs. Benchmark (2015–2023)</em>
+  <img src="figures/01_ga_workflow.svg" alt="Figure 1: Continuous genetic algorithm architecture and operators" width="860" />
 </p>
 
----
+Backtesting and validation protocol:
+- **Walk-forward execution with explicit friction:** all market estimators are recomputed strictly from trailing prices (`data.iloc[:i]`) at each monthly rebalance, and proportional transaction fees (`0.2%`) are deducted multiplicatively on realized $L_1$ turnover before compounding daily arithmetic returns.
+- **Cross-regime and multi-asset stress testing:** 159 scenarios (`145` Long-Only, `14` Long/Short; 3 to 35 assets) span 2007–2023 across seven asset classes and explicitly isolate major market dislocations (2008 Global Financial Crisis, 2010–2013 Eurozone debt crisis, 2020 COVID-19 crash, 2022–2023 rate-hiking cycle and crypto drawdown).
+- **Controlled head-to-head benchmarking:** every scenario feeds identical estimators $(\boldsymbol{\mu}, \boldsymbol{\Sigma}_{\text{LW}})$ and transaction fees to the GA, projected Newton-Raphson Minimum Variance, and SLSQP Maximum Sharpe solvers alongside the passive CAC 40 benchmark.
+- **Distribution-level evaluation:** performance is judged across ten risk-return and tail metrics (annualized return, volatility, Sharpe, Sortino, Calmar, Max Drawdown, daily 95% VaR/CVaR, skewness/kurtosis, and turnover) summarized through medians, 5th–95th percentile dispersion, pairwise win rates, regime/asset-class slices, and sensitivity across three hyperparameter configurations (`test_complet_1` to `test_complet_3`).
 
-### Mathematical Formulation & Objective Function
+Modeling assumptions:
+- Historical adjusted close prices are sourced from Yahoo Finance (`yfinance`) and forward/backward filled to align trading calendars across asset classes; survivorship bias and delisting effects are not modeled.
+- Transaction costs are modeled as a flat proportional fee of `0.2%` on one-way turnover at each rebalancing date, without bid-ask spread variation, slippage, short-borrowing fees, or market impact.
+- Empirical skewness and excess kurtosis are estimated over a finite 252-day rolling sample and are therefore sensitive to outlier returns.
+- Because the genetic algorithm is stochastic and unseeded, individual scenario trajectories exhibit minor run-to-run variance; conclusions are therefore drawn from aggregate medians and quantiles across all 159 scenarios.
 
-The objective is to find the optimal weight vector $\mathbf{w} = (w\_1, \dots, w\_n)^T$ that maximizes the multi-objective fitness function $\mathcal{F}(\mathbf{w})$ while strictly enforcing portfolio budget and position constraints.
+Full mathematical derivations and implementation details are in [methodology.md](methodology.md) (English and French). The complete academic project report is available in [docs/report.pdf](docs/report.pdf).
 
-#### Multi-Moment Fitness Function
+## Results
 
-```math
-\mathcal{F}(\mathbf{w}) = \mu_p(\mathbf{w}) - \lambda_{\text{var}} \, \sigma_p^2(\mathbf{w}) + \lambda_{\text{skew}} \, \mathcal{S}_p(\mathbf{w}) - \lambda_{\text{kurt}} \, \mathcal{K}_p(\mathbf{w}) - \lambda_{\text{turn}} \, \mathcal{T}(\mathbf{w}, \mathbf{w}_{\text{prev}})
-```
+Backtest suite: `159` scenarios (`145` Long-Only, `14` Long/Short) spanning `2007` to `2023`, archived across three hyperparameter configurations in `backtest_results/`. The primary table below reports medians across all 159 scenarios for Configuration 2 (`POPULATION_SIZE = 800`, `GENERATIONS = 1000`, `MUTATION_RATE = 0.10`, `SHORT_WINDOW = 50`, $\lambda_{\text{var}} = 0.8$, $\lambda_{\text{skew}} = 0.05$, $\lambda_{\text{kurt}} = 0.01$).
 
-Where the individual components are defined as:
+| Model | Ann. Return | Ann. Vol. | Sharpe | Sortino | Max DD | Calmar | VaR 95% | CVaR 95% | Turnover |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Genetic Algorithm (Config 2) | `9.73%` | `16.82%` | `0.528` | `0.587` | `-29.82%` | `0.333` | `-1.61%` | `-2.58%` | `0.138` |
+| Maximum Sharpe (SLSQP) | `8.05%` | `14.74%` | `0.503` | `0.548` | `-27.17%` | `0.331` | `-1.39%` | `-2.24%` | `0.313` |
+| Minimum Variance (NR) | `4.70%` | `12.56%` | `0.339` | `0.407` | `-22.85%` | `0.252` | `-1.15%` | `-1.93%` | `0.297` |
+| Benchmark (CAC 40) | `4.20%` | `15.89%` | `0.214` | `0.223` | `-38.56%` | `0.109` | `-1.49%` | `-2.51%` | `0.000` |
 
-- **Expected Portfolio Return:** $\mu\_p(\mathbf{w}) = \mathbf{w}^T \boldsymbol{\mu}$
-- **Portfolio Variance (Ledoit-Wolf Shrinkage):** $\sigma\_p^2(\mathbf{w}) = \mathbf{w}^T \boldsymbol{\Sigma}\_{\text{LW}} \mathbf{w}$
-- **Portfolio Skewness (favors positive tail gains):** $\mathcal{S}\_p(\mathbf{w}) = \mathbb{E}[((r\_p - \mu\_p) / \sigma\_p)^3]$
-- **Portfolio Centered Kurtosis (penalizes crash risks):** $\mathcal{K}\_p(\mathbf{w}) = \mathbb{E}[((r\_p - \mu\_p) / \sigma\_p)^4] - 3$
-- **Turnover Friction (Transaction Cost Penalty):** $\mathcal{T}(\mathbf{w}, \mathbf{w}\_{\text{prev}}) = \sum\_{i=1}^n |w\_i - w\_{\text{prev}, i}|$
+Cross-scenario dispersion (5th / 25th / 50th / 75th / 95th percentiles) confirms that GA improvements hold across the bulk of the distribution rather than isolated outliers: Sharpe quantiles are `-0.520 / 0.187 / 0.528 / 0.816 / 1.405` versus `-0.412 / 0.174 / 0.503 / 0.811 / 1.570` for Max Sharpe, and Sortino quantiles are `-0.790 / 0.207 / 0.587 / 0.988 / 1.765` versus `-0.613 / 0.200 / 0.548 / 0.954 / 1.933`. Across the three archived risk-aversion settings (`test_complet_1` to `test_complet_3`), raising $\lambda_{\text{var}}$ to `2.0` (Config 1) lowers median volatility to `14.85%`, Max DD to `-27.65%`, and turnover to `0.060` (Sharpe `0.503`), while lowering $\lambda_{\text{var}}$ to `0.5` (Config 3) raises median Sharpe to `0.533` at `17.72%` volatility (turnover `0.143`).
 
-The hyperparameters $\lambda\_{\text{var}}, \lambda\_{\text{skew}}, \lambda\_{\text{kurt}}, \lambda\_{\text{turn}} \ge 0$ control risk aversion, moment preferences, and trading friction penalties.
-
-#### Market Parameter Estimators
-
-1. **Covariance Matrix ($\boldsymbol{\Sigma}$):** Estimated using the **Ledoit-Wolf shrinkage estimator** ($\boldsymbol{\Sigma}\_{\text{LW}}$) to handle high-dimensional collinearity and sample noise over short lookback windows.
-2. **Expected Returns ($\boldsymbol{\mu}$):** Computed via Dual Exponential Moving Average (**EMA-40 / EMA-200**) momentum filters:
-
-```math
-\mu_i = \frac{\text{EMA}_{\text{fast}}(P_i)}{\text{EMA}_{\text{slow}}(P_i)} - 1
-```
-
-#### Portfolio Constraints
-
-- **Long-Only mode:**
-
-```math
-\sum_{i=1}^n w_i = 1 \quad \text{with} \quad w_i \in [w_{\min}, w_{\max}], \; w_{\min} \ge 0
-```
-
-- **Long/Short mode:**
-
-```math
-\sum_{i=1}^n |w_i| = 1 \quad \text{with} \quad w_i \in [w_{\text{short}}, w_{\max}]
-```
-
----
-
-### Genetic Algorithm Architecture
+**Figure 2.** Multi-asset backtest and monthly weight allocations on `Global20_2015_2023` (20 assets, Long-Only): GA (`+14.24%` p.a., Sharpe `0.759`, turnover `0.232`) versus Max Sharpe (`+10.47%`, Sharpe `0.805`, turnover `0.486`) and Min Variance (`+3.38%`, Sharpe `0.276`).
 
 <p align="center">
-  <img src="figures/ga_workflow_en.png" alt="Genetic Algorithm Architecture and Operator Formalism" width="80%"/>
-  <br>
-  <em>Figure: Full algorithmic architecture and mathematical operators of the portfolio genetic optimizer</em>
+  <img src="figures/02_global20_2015_2023.png" alt="Figure 2: Global 20 multi-asset backtest and weight allocations (2015-2023)" width="620" />
 </p>
 
-#### Detailed Mathematical Formalism of Genetic Operators
-
-##### 1. Chromosome Representation & Admissible Space
-
-Each candidate solution is a continuous weight vector $\mathbf{w} = (w\_1, \dots, w\_n)^T \in \mathbb{R}^n$ defined over the constrained budget domain:
-
-```math
-\mathcal{W} = \left\{ \mathbf{w} \in \mathbb{R}^n \mid \sum_{i=1}^n w_i = 1 \quad \text{and} \quad w_{\min} \le w_i \le w_{\max}, \quad \forall i \in \{ 1, \dots, n \} \right\}
-```
-
-##### 2. Multi-Moment Objective Function (Numba JIT Accelerated)
-
-The fitness value balances expected return, robust variance, higher-order statistical moments, and transaction costs:
-
-```math
-\mathcal{F}(\mathbf{w}) = \mathbf{w}^T \boldsymbol{\mu} - \lambda_{\text{var}} \, \mathbf{w}^T \boldsymbol{\Sigma}_{\text{LW}} \mathbf{w} + \lambda_{\text{skew}} \, \mathcal{S}_p(\mathbf{w}) - \lambda_{\text{kurt}} \, \mathcal{K}_p(\mathbf{w}) - \lambda_{\text{turn}} \, \|\mathbf{w} - \mathbf{w}_{\text{prev}}\|_1
-```
-
-where $\mathcal{S}\_p(\mathbf{w})$ favors positive asymmetric returns and $\mathcal{K}\_p(\mathbf{w})$ penalizes fat-tail crash risk.
-
-##### 3. Elitism (5%) & Tournament Selection ($k=3$)
-
-- **Elitism:** The top $N\_{\text{elite}} = \lfloor 0.05 \cdot N\_{\text{pop}} \rfloor$ solutions with the highest $\mathcal{F}(\mathbf{w})$ are directly preserved without crossover or mutation.
-- **Tournament Selection:** For each parent, 3 candidates $\{ i\_1, i\_2, i\_3 \}$ are sampled uniformly from $\{ 1, \dots, N\_{\text{pop}} \}$, and the fittest individual is selected:
-
-```math
-p = \arg\max_{i \in \{ i_1, i_2, i_3 \}} \mathcal{F}(\mathbf{w}_i)
-```
-
-##### 4. Continuous BLX - $\alpha$ Crossover ($\alpha = 0.5$)
-
-Given two parents $\mathbf{p}\_1$ and $\mathbf{p}\_2$, each component $c\_i$ of the offspring chromosome $\mathbf{c}$ is independently sampled from an expanded bounding interval:
-
-```math
-c_i \sim \mathcal{U}\left(\min(p_{1,i}, p_{2,i}) - \alpha \, d_i, \; \max(p_{1,i}, p_{2,i}) + \alpha \, d_i\right) \quad \text{where} \quad d_i = |p_{1,i} - p_{2,i}|
-```
-
-##### 5. Controlled Pairwise Bump Mutation ($p\_m = 0.10$)
-
-To preserve the zero-sum budget constraint, mutation selects a distinct pair of assets $(i, j)$ with $i \neq j$ and applies a shift $\delta \sim \mathcal{U}(0.01, 0.05)$:
-
-```math
-\begin{cases}
-w_i \leftarrow w_i + \delta \\
-w_j \leftarrow w_j - \delta
-\end{cases}
-\quad \text{subject to} \quad w_i + \delta \le w_{\max} \quad \text{and} \quad w_j - \delta \ge w_{\min}
-```
-
-##### 6. Exact Repair Operator
-
-Any perturbation resulting in a budget deficit or surplus $\Delta = 1 - \sum\_{i=1}^n w\_i \neq 0$ is iteratively projected onto the feasible domain by proportional redistribution according to individual capacity:
-
-```math
-R_i = \begin{cases}
-w_{\max} - w_i & \text{if } \Delta > 0 \\
-w_i - w_{\min} & \text{if } \Delta < 0
-\end{cases}
-\implies w_i \leftarrow \mathrm{clip}\left(w_i + \Delta \cdot \frac{R_i}{\sum_{j=1}^n R_j}, \; w_{\min}, \; w_{\max}\right)
-```
-
-This ensures numerical convergence to $\sum w\_i = 1$ in $\le 5$ iterations.
-
----
-
-### Results & Visual Comparisons
+**Figure 3.** Concentrated growth equity backtest on `US_MegaTech_2015_2023` (7 assets, Long-Only): GA (`+27.05%` p.a., Sharpe `0.998`, Max DD `-44.68%`, turnover `0.121`) versus Max Sharpe (`+25.78%`, Sharpe `0.964`, Max DD `-47.74%`, turnover `0.231`).
 
 <p align="center">
-  <img src="backtest_results/test_complet_2/US_MegaTech_2015_2023.png" width="49%" alt="US MegaTech Equities (2015-2023)" />
-  <img src="backtest_results/test_complet_2/Global_GFC_2007_2009.png" width="49%" alt="Global GFC Crash Resilience (2007-2009)" />
+  <img src="figures/03_us_megatech_2015_2023.png" alt="Figure 3: US MegaTech backtest and weight allocations (2015-2023)" width="620" />
 </p>
+
+**Figure 4.** Global Financial Crisis stress test on `Global_GFC_2007_2009` (20 assets, Long-Only): GA (`+1.73%` p.a., Max DD `-18.81%`) versus Max Sharpe (`+0.87%`, Max DD `-14.62%`), Min Variance (`+0.21%`, Max DD `-13.02%`), and CAC 40 (`-14.94%`, Max DD `-55.23%`).
+
 <p align="center">
-  <img src="backtest_results/test_complet_2/Crypto_Bull_2020_2021.png" width="49%" alt="Crypto Assets Bull Market (2020-2021)" />
-  <img src="backtest_results/test_complet_2/UltraDiv35_Covid.png" width="49%" alt="Ultra-Diversified COVID-19 Shock (2020)" />
+  <img src="figures/04_global_gfc_2007_2009.png" alt="Figure 4: Global 20 backtest during the 2007-2009 Global Financial Crisis" width="620" />
 </p>
 
-#### Quantitative Empirical Results (159 Real Backtest Scenarios)
+**Figure 5.** High-dimensional multi-asset allocation on `UltraDiv35_2015_2023` (35 assets, Long-Only): GA (`+19.76%` p.a., Sharpe `0.831`, Sortino `0.983`, turnover `0.334`) versus Max Sharpe (`+10.84%`, Sharpe `0.750`, turnover `0.613`) and Min Variance (`+3.09%`, Sharpe `0.212`).
 
-The automated test suite evaluates performance across standard financial indicators and tail-risk metrics from `resultats.csv` (Configuration 2):
+<p align="center">
+  <img src="figures/05_ultradiv35_2015_2023.png" alt="Figure 5: Ultra-diversified 35-asset backtest and weight allocations (2015-2023)" width="620" />
+</p>
 
-##### 1. Overall Median Performance Across All 159 Scenarios
+Across all 159 scenarios, the genetic algorithm achieves the highest median annualized return (`9.73%`), Sharpe ratio (`0.528`), Sortino ratio (`0.587`), and Calmar ratio (`0.333`), while delivering strictly lower rebalancing turnover than SLSQP Maximum Sharpe in `94.3%` of scenarios (`150/159`; median `0.138` vs `0.313`) and than Minimum Variance in `89.9%` (`143/159`; median `0.297`). Pairwise Sharpe win rates stand at `66.0%` against Minimum Variance (`66.7%` on Sortino) and `50.3%` against Maximum Sharpe (`50.9%` on Sortino). Outperformance is strongest in bull markets (`0.909` vs `0.833`), crisis periods (`0.651` vs `0.562`), high-dimensional multi-asset universes, and Long/Short scenarios (`n = 14`, median Sharpe `0.670` vs `0.432` for Max Sharpe, with turnover `0.181` vs `0.435`). Conversely, Minimum Variance systematically maintains lower volatility (`12.56%`) and shallower drawdowns (`-22.85%`), and Maximum Sharpe retains a modest edge in pure bear-market equity subsets (`0.230` vs `0.191`) and commodities (`0.222` vs `0.149`).
 
-| Model | Return (p.a.) | Volatility | Sharpe | Sortino | Max DD | Calmar | VaR 95% | CVaR 95% | Turnover |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Genetic Algorithm (PE 27)** | **+9.73%** | 16.82% | **0.528** | **0.587** | **-29.82%** | **0.333** | -1.61% | -2.58% | **0.138** |
-| **Maximum Sharpe (SLSQP)** | +8.05% | 14.74% | 0.503 | 0.548 | -27.17% | 0.331 | -1.39% | -2.24% | 0.313 |
-| **Minimum Variance (NR)** | +4.70% | **12.56%** | 0.339 | 0.407 | **-22.85%** | 0.252 | **-1.15%** | **-1.93%** | 0.297 |
-| **Benchmark (CAC 40)** | +4.20% | 15.89% | 0.214 | 0.223 | -38.56% | 0.109 | -1.49% | -2.51% | 0.000 |
+## Repository layout
 
-> [!TIP]
-> **Key Takeaway:** The Genetic Algorithm achieves the best risk-adjusted returns (Sharpe **0.528**) and median return (**+9.73%**), while halving turnover compared to classical solvers.
+- `main.py`: Numba-compiled genetic evolution loop (`evolve_population`), single-scenario walk-forward backtest engine (`run_backtest`), and four-panel performance/allocation chart generator.
+- `genetic_algorithm/`: continuous genetic operators compiled with Numba (`fitness.py`, `crossover.py`, `mutation.py`, `repair.py`).
+- `market_data.py`: log-return computation, Ledoit-Wolf shrinkage covariance estimation, and dual-EMA expected return estimation.
+- `financial_indicators.py`: Numba-accelerated portfolio variance, $L_1$ turnover, empirical skewness/excess kurtosis, and diversification ratio.
+- `classic_optimization.py`: benchmark solvers — projected Newton-Raphson minimum variance (`newton_raphson_variance`) and constrained SLSQP maximum Sharpe (`max_sharpe`).
+- `config.py`: centralized hyperparameters for the genetic algorithm, lookback/rebalancing windows, moment preferences, transaction costs, and position bounds.
+- `test_scenarios.py` and `general_tests.py`: catalog of 159 multi-asset/multi-regime backtest scenarios and parallel batch runner (`ProcessPoolExecutor`) computing performance metrics, CSV summaries, and scenario charts.
+- `methodology.md`: complete mathematical formulation, operator specification, and implementation notes (English and French).
+- `docs/report.pdf`: full academic project report (in French).
+- `figures/`: curated numbered figures referenced in the documentation (`01_ga_workflow.svg` and `02_` to `05_`).
+- `backtest_results/`: full archived outputs across the three tested hyperparameter configurations (`test_complet_1`, `test_complet_2`, `test_complet_3`), each containing 159 scenario charts, `resultats.csv`, and LaTeX summary tables.
 
-##### 2. Benchmark Case Studies (Selected Scenarios)
-
-| Scenario | Model | Total Ret. | Ann. Ret. | Volatility | Sharpe | Sortino | Max DD | Turnover |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **US MegaTech**<br>*(2015–2023, 7 assets)* | **Genetic Algorithm**<br>Max Sharpe<br>Min Variance<br>CAC 40 | **+1686.8%**<br>+1484.0%<br>+683.7%<br>+64.1% | **27.05%**<br>25.78%<br>18.64%<br>4.20% | 25.21%<br>25.00%<br>**21.07%**<br>15.89% | **0.998**<br>0.964<br>0.823<br>0.214 | **1.096**<br>1.060<br>0.915<br>0.223 | **-44.68%**<br>-47.74%<br>-45.65%<br>-38.56% | **0.121**<br>0.231<br>0.346<br>0.000 |
-| **European Equities**<br>*(2010–2023, 15 assets)* | **Genetic Algorithm**<br>Max Sharpe<br>Min Variance<br>CAC 40 | **+404.6%**<br>+281.4%<br>+219.7%<br>+92.9% | **9.81%**<br>8.05%<br>6.95%<br>3.87% | 16.34%<br>15.75%<br>**13.36%**<br>17.31% | **0.534**<br>0.445<br>0.422<br>0.192 | **0.638**<br>0.519<br>0.486<br>0.218 | **-31.89%**<br>-29.73%<br>-33.06%<br>-38.56% | **0.206**<br>0.471<br>0.477<br>0.000 |
-| **Ultra-Diversified**<br>*(2015–2023, 35 assets)* | **Genetic Algorithm**<br>Max Sharpe<br>Min Variance<br>CAC 40 | **+866.6%**<br>+245.3%<br>+44.3%<br>+64.1% | **20.73%**<br>10.84%<br>3.09%<br>4.20% | 22.31%<br>12.05%<br>**5.85%**<br>15.89% | **0.868**<br>0.750<br>0.212<br>0.214 | **1.026**<br>0.859<br>0.231<br>0.223 | **-30.09%**<br>-27.17%<br>-18.12%<br>-38.56% | **0.336**<br>0.613<br>0.289<br>0.000 |
-
----
-
-### Technical Stack & Dependencies
-
-- **Language:** Python 3.9+
-- **Just-In-Time Compilation:** `numba` (`@njit`, `prange`)
-- **Optimization:** `scipy.optimize` (SLSQP solver for Max Sharpe benchmark)
-- **Linear Algebra & Matrix Shrinkage:** `numpy`, `scikit-learn` (`LedoitWolf`)
-- **Financial Data Ingestion:** `yfinance`, `pandas`
-- **Visualization:** `matplotlib` (multi-panel equity curve and dynamic asset allocation stackplots)
-- **Progress & Multiprocessing:** `tqdm`, `concurrent.futures.ProcessPoolExecutor`
-
----
-
-### Installation & Usage
+## Usage
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/alexandrehubsch/Portfolio-Optimization-With-Genetic-Algorithm.git
-cd Portfolio-Optimization-With-Genetic-Algorithm
-
-# 2. Install dependencies
 pip install -r requirements.txt
+python main.py
+python general_tests.py
 ```
 
-#### Running Scripts:
+`main.py` runs a single walk-forward backtest on the ticker list and dates configured in `config.py`, downloading historical close prices via `yfinance`. `general_tests.py` executes the full 159-scenario benchmark suite in parallel and writes CSV summaries and charts to `figure/`. Precomputed outputs for all three hyperparameter configurations are already archived in `backtest_results/`.
 
-| Script | Description | Command |
-| :--- | :--- | :--- |
-| **`main.py`** | Runs a single backtest on configured assets with dynamic stackplot generation | `python main.py` |
-| **`general_tests.py`** | Executes the full parallel test suite across all 160+ market scenarios | `python general_tests.py` |
-| **`config.py`** | Central configuration file for hyperparameters, weights, windows, and tickers | *Config file* |
-| **`test_scenarios.py`** | Scenarios and universe definitions (crises, bull/bear regimes, multi-assets) | *Scenario catalog* |
+## References
 
----
-
-### Repository Structure
-
-```text
-Portfolio-Optimization-With-Genetic-Algorithm/
-├── backtest_results/             # Historical backtest outputs & PNG visualizations
-├── figures/                      # Algorithmic architecture diagrams (TikZ PNG)
-├── genetic_algorithm/            # Genetic algorithm core operators (Numba accelerated)
-├── classic_optimization.py       # Analytical Newton-Raphson & SLSQP benchmark solvers
-├── config.py                     # Global hyperparameters & simulation settings
-├── financial_indicators.py       # Portfolio variance, turnover, moments & diversification
-├── general_tests.py              # Automated batch execution on scenario catalog
-├── market_data.py                # Data loading, log returns & Ledoit-Wolf estimators
-├── test_scenarios.py             # Assets and temporal market scenarios
-├── Rapport final du projet.pdf   # Complete academic project report (PDF)
-├── requirements.txt              # Required Python packages
-└── README.md                     # Documentation
-```
-
----
-
-## Français
-
-### Présentation du projet
-
-Ce projet présente un moteur d'**optimisation de portefeuille par Algorithme Génétique (AG)** sur mesure, accéléré par compilation à la volée (**Numba JIT**).
-
-L'optimisation classique de Markowitz (moyenne-variance) repose sur l'hypothèse de rendements gaussiens et néglige les risques extrêmes ainsi que l'impact des frottements de marché. Cet algorithme génétique intègre :
-- **Les moments statistiques d'ordre supérieur** (asymétrie / *skewness* et aplatissement / *kurtosis* centrée) pour se prémunir contre les risques de queue de distribution (*fat tails*).
-- **Une pénalisation explicite du turnover** pour limiter les frais de courtage et les coûts de transaction lors des rééquilibrages.
-- **Un estimateur robuste de covariance** via le rétrécissement de Ledoit-Wolf (*Ledoit-Wolf shrinkage*).
-- **Un estimateur de tendance** à base de moyennes mobiles exponentielles (EMA rapide / lente).
-
----
-
-### Modélisation Mathématique & Fonction de Fitness
-
-La fonction de fitness $\mathcal{F}(\mathbf{w})$ maximisée par l'algorithme génétique s'écrit :
-
-```math
-\mathcal{F}(\mathbf{w}) = \mu_p(\mathbf{w}) - \lambda_{\text{var}} \, \sigma_p^2(\mathbf{w}) + \lambda_{\text{skew}} \, \mathcal{S}_p(\mathbf{w}) - \lambda_{\text{kurt}} \, \mathcal{K}_p(\mathbf{w}) - \lambda_{\text{turn}} \, \mathcal{T}(\mathbf{w}, \mathbf{w}_{\text{prev}})
-```
-
-Où les différentes composantes sont définies par :
-
-- **Rendement espéré du portefeuille :** $\mu\_p(\mathbf{w}) = \mathbf{w}^T \boldsymbol{\mu}$
-- **Variance robuste (Rétrécissement de Ledoit-Wolf) :** $\sigma\_p^2(\mathbf{w}) = \mathbf{w}^T \boldsymbol{\Sigma}\_{\text{LW}} \mathbf{w}$
-- **Asymétrie / Skewness (valorise l'asymétrie positive) :** $\mathcal{S}\_p(\mathbf{w}) = \mathbb{E}[((r\_p - \mu\_p) / \sigma\_p)^3]$
-- **Aplatissement / Kurtosis (pénalise les risques extrêmes) :** $\mathcal{K}\_p(\mathbf{w}) = \mathbb{E}[((r\_p - \mu\_p) / \sigma\_p)^4] - 3$
-- **Frottements de turnover (coûts de transaction) :** $\mathcal{T}(\mathbf{w}, \mathbf{w}\_{\text{prev}}) = \sum\_{i=1}^n |w\_i - w\_{\text{prev}, i}|$
-
-où $\lambda\_{\text{var}}, \lambda\_{\text{skew}}, \lambda\_{\text{kurt}}, \lambda\_{\text{turn}} \ge 0$ sont les hyperparamètres contrôlant l'aversion au risque, les préférences de moments et la pénalité de turnover.
-
-#### Estimateurs des paramètres de marché
-
-1. **Matrice de covariance ($\boldsymbol{\Sigma}$) :** Estimée via le rétrécissement de **Ledoit-Wolf** ($\boldsymbol{\Sigma}\_{\text{LW}}$) pour éliminer le bruit d'échantillonnage.
-2. **Rendements espérés ($\boldsymbol{\mu}$) :** Calculés par filtrage de tendance Dual EMA (**EMA-40 / EMA-200**) :
-
-```math
-\mu_i = \frac{\text{EMA}_{\text{fast}}(P_i)}{\text{EMA}_{\text{slow}}(P_i)} - 1
-```
-
-#### Contraintes de portefeuille
-
-- **Mode Long-Only :**
-
-```math
-\sum_{i=1}^n w_i = 1 \quad \text{avec} \quad w_i \in [w_{\min}, w_{\max}], \; w_{\min} \ge 0
-```
-
-- **Mode Long/Short :**
-
-```math
-\sum_{i=1}^n |w_i| = 1 \quad \text{avec} \quad w_i \in [w_{\text{short}}, w_{\max}]
-```
-
----
-
-### Architecture de l'Algorithme Génétique & Formalisme des Opérateurs
-
-<p align="center">
-  <img src="figures/ga_workflow_fr.png" alt="Architecture de l'Algorithme Génétique et Formalisme des Opérateurs" width="80%"/>
-  <br>
-  <em>Figure : Architecture algorithmique complète et opérateurs mathématiques de l'optimiseur génétique de portefeuille</em>
-</p>
-
-#### Formalisme Mathématique Détaillé des Opérateurs
-
-##### 1. Représentation des Chromosomes & Espace Admissible
-
-Chaque candidat est un vecteur de pondérations continues $\mathbf{w} = (w\_1, \dots, w\_n)^T \in \mathbb{R}^n$ sur le domaine budgétaire contraint :
-
-```math
-\mathcal{W} = \left\{ \mathbf{w} \in \mathbb{R}^n \mid \sum_{i=1}^n w_i = 1 \quad \text{et} \quad w_{\min} \le w_i \le w_{\max}, \quad \forall i \in \{ 1, \dots, n \} \right\}
-```
-
-##### 2. Fonction Objectif Multi-Moments (Accélération Numba JIT)
-
-Le score de fitness arbitre le rendement espéré, la variance robuste, les moments statistiques d'ordre supérieur et les coûts de réallocation :
-
-```math
-\mathcal{F}(\mathbf{w}) = \mathbf{w}^T \boldsymbol{\mu} - \lambda_{\text{var}} \, \mathbf{w}^T \boldsymbol{\Sigma}_{\text{LW}} \mathbf{w} + \lambda_{\text{skew}} \, \mathcal{S}_p(\mathbf{w}) - \lambda_{\text{kurt}} \, \mathcal{K}_p(\mathbf{w}) - \lambda_{\text{turn}} \, \|\mathbf{w} - \mathbf{w}_{\text{prev}}\|_1
-```
-
-où $\mathcal{S}\_p(\mathbf{w})$ valorise l'asymétrie positive des gains et $\mathcal{K}\_p(\mathbf{w})$ pénalise le risque de perte extrême (*fat tails*).
-
-##### 3. Élitisme (5%) & Sélection par Tournoi ($k=3$)
-
-- **Élitisme :** Les $N\_{\text{elite}} = \lfloor 0{,}05 \cdot N\_{\text{pop}} \rfloor$ meilleurs vecteurs selon $\mathcal{F}(\mathbf{w})$ sont dupliqués directement sans altération dans la génération $t+1$.
-- **Sélection par Tournoi :** Pour chaque parent, 3 candidats $\{ i\_1, i\_2, i\_3 \}$ sont tirés uniformément dans $\{ 1, \dots, N\_{\text{pop}} \}$ et le meilleur est retenu :
-
-```math
-p = \arg\max_{i \in \{ i_1, i_2, i_3 \}} \mathcal{F}(\mathbf{w}_i)
-```
-
-##### 4. Croisement Barycentrique Continu BLX-$\alpha$ ($\alpha = 0{,}5$)
-
-À partir de deux parents $\mathbf{p}\_1$ et $\mathbf{p}\_2$, chaque composante $c\_i$ de l'enfant $\mathbf{c}$ est tirée uniformément dans un intervalle élargi :
-
-```math
-c_i \sim \mathcal{U}\left(\min(p_{1,i}, p_{2,i}) - \alpha \, d_i, \; \max(p_{1,i}, p_{2,i}) + \alpha \, d_i\right) \quad \text{avec} \quad d_i = |p_{1,i} - p_{2,i}|
-```
-
-##### 5. Mutation Bump Contrôlée ($p\_m = 0{,}10$)
-
-Pour préserver localement la somme des poids, la mutation sélectionne une paire d'actifs distincts $(i, j)$ ($i \neq j$) et applique une translation $\delta \sim \mathcal{U}(0{,}01, \, 0{,}05)$ :
-
-```math
-\begin{cases}
-w_i \leftarrow w_i + \delta \\
-w_j \leftarrow w_j - \delta
-\end{cases}
-\quad \text{sous réserve de} \quad w_i + \delta \le w_{\max} \quad \text{et} \quad w_j - \delta \ge w_{\min}
-```
-
-##### 6. Opérateur de Réparation Exacte
-
-Tout écart budgétaire $\Delta = 1 - \sum\_{i=1}^n w\_i \neq 0$ est redistribué proportionnellement à la marge disponible $R\_i$ sur chaque actif :
-
-```math
-R_i = \begin{cases}
-w_{\max} - w_i & \text{si } \Delta > 0 \\
-w_i - w_{\min} & \text{si } \Delta < 0
-\end{cases}
-\implies w_i \leftarrow \mathrm{clip}\left(w_i + \Delta \cdot \frac{R_i}{\sum_{j=1}^n R_j}, \; w_{\min}, \; w_{\max}\right)
-```
-
-Cet algorithme itératif garantit la faisabilité stricte ($\sum w\_i = 1$) en $\le 5$ itérations.
-
----
-
-### Résultats Empiriques & Analyse Quantitative (159 Scénarios de Backtest)
-
-L'évaluation systématique sur les 159 scénarios de marché réels (Configuration 2) donne les résultats médians suivants :
-
-| Modèle | Rdt Ann. | Volatilité | Sharpe | Sortino | Perte Max | Calmar | VaR 95% | CVaR 95% | Turnover |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Algorithme Génétique (PE 27)** | **+9,73%** | 16,82% | **0,528** | **0,587** | **-29,82%** | **0,333** | -1,61% | -2,58% | **0,138** |
-| **Maximum Sharpe (SLSQP)** | +8,05% | 14,74% | 0,503 | 0,548 | -27,17% | 0,331 | -1,39% | -2,24% | 0,313 |
-| **Minimisation Variance (NR)** | +4,70% | **12,56%** | 0,339 | 0,407 | **-22,85%** | 0,252 | **-1,15%** | **-1,93%** | 0,297 |
-| **Benchmark (CAC 40)** | +4,20% | 15,89% | 0,214 | 0,223 | -38,56% | 0,109 | -1,49% | -2,51% | 0,000 |
-
-> [!TIP]
-> **Enseignement clé :** L'Algorithme Génétique offre les meilleurs rendements ajustés du risque (Sharpe **0,528**) et rendement médian (**+9,73%**), tout en réduisant le turnover de moitié par rapport aux solveurs classiques.
-
----
-
-### Documentation & Rapport
-
-Pour une analyse théorique approfondie, la dérivation complète des formules et les synthèses des tests de robustesse :
-- 📄 [Consulter le Rapport Final du Projet (PDF)](Rapport%20final%20du%20projet.pdf)
+- Briec, W., Kerstens, K. and Jokung, O. (2007). Mean-variance-skewness portfolio performance gauging: a general shortage function and dual approach. *Management Science*, 53(1), 135-149.
+- DeMiguel, V., Garlappi, L. and Uppal, R. (2009). Optimal versus naive diversification: how inefficient is the $1/N$ portfolio strategy? *Review of Financial Studies*, 22(5), 1915-1953.
+- Eshelman, L. J. and Schaffer, J. D. (1993). Real-coded genetic algorithms and interval-schemata. In *Foundations of Genetic Algorithms*, Vol. 2, 187-202. Morgan Kaufmann.
+- Goldberg, D. E. (1989). *Genetic Algorithms in Search, Optimization, and Machine Learning*. Addison-Wesley.
+- Harvey, C. R., Liechty, J. C., Liechty, M. W. and Müller, P. (2010). Portfolio selection with higher moments. *Quantitative Finance*, 10(5), 469-485.
+- Ledoit, O. and Wolf, M. (2004). A well-conditioned estimator for large-dimensional covariance matrices. *Journal of Multivariate Analysis*, 88(2), 365-411.
+- Markowitz, H. (1952). Portfolio selection. *Journal of Finance*, 7(1), 77-91.

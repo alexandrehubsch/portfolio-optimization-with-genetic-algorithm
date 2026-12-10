@@ -1,16 +1,23 @@
-# Byte-compiled / optimized / DLL files
+# Python
 __pycache__/
 *.py[cod]
 *$py.class
-
-# Caches and logs
-*.log
+.venv/
+venv/
+env/
+ENV/
+.env
 .pytest_cache/
 .coverage
+.ipynb_checkpoints/
 
-# Environments
-.env
-.venv
-env/
-venv/
-ENV/
+# Logs & ad-hoc script output
+*.log
+figure/
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+
+# Ignore gitignore itself
+.gitignore
